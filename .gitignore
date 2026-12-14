@@ -1,0 +1,31 @@
+﻿# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Rahasia
+.env
+.env.*
+!.env.example
+
+# Log
+*.log
+log_sensor*.csv
+log_kamera*.csv
+
+# PlatformIO
+.pio/
+**/.pio/
+
+# Hasil build
+build/
+dist/
+
+# Editor
+.vscode/
+
+/intelligent-intersection-revisi/Arduino_SmartCross_Revisi/
+
+**/secrets.h

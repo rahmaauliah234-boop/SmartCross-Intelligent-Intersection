@@ -1,0 +1,75 @@
+
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Login - SmartCross</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+
+<body class="min-h-screen bg-slate-900 flex items-center justify-center p-4">
+
+    <div class="w-full max-w-md bg-slate-800 border border-slate-700 rounded-2xl p-8 shadow-xl">
+
+        <div class="text-center mb-8">
+            <h1 class="text-3xl font-bold text-white">SMARTCROSS</h1>
+            <p class="text-slate-400 mt-2">
+                Intelligent Intersection Management
+            </p>
+            <p class="text-slate-500 text-sm mt-1">
+                Silakan masuk untuk melanjutkan.
+            </p>
+        </div>
+
+        {% if pesan %}
+        <div class="bg-red-900/40 border border-red-700 text-red-300 p-3 rounded-lg mb-5 text-sm">
+            {{ pesan }}
+        </div>
+        {% endif %}
+
+        <form method="POST" action="{{ url_for('login') }}">
+
+            <label class="block text-sm text-slate-300 mb-2">
+                Username
+            </label>
+
+            <input
+                type="text"
+                name="username"
+                required
+                autocomplete="username"
+                class="w-full bg-slate-900 border border-slate-600 rounded-lg p-3 text-white mb-5 focus:outline-none focus:border-indigo-500"
+                placeholder="Masukkan username"
+            >
+
+            <label class="block text-sm text-slate-300 mb-2">
+                Password
+            </label>
+
+            <input
+                type="password"
+                name="password"
+                required
+                autocomplete="current-password"
+                class="w-full bg-slate-900 border border-slate-600 rounded-lg p-3 text-white mb-6 focus:outline-none focus:border-indigo-500"
+                placeholder="Masukkan password"
+            >
+
+            <button
+                type="submit"
+                class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg p-3 transition"
+            >
+                Login
+            </button>
+
+        </form>
+
+        <p class="text-center text-xs text-slate-500 mt-6">
+            SmartCross - Sistem Pemantauan Lalu Lintas
+        </p>
+
+    </div>
+
+</body>
+</html>
