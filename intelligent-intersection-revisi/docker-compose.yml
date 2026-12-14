@@ -1,0 +1,18 @@
+
+services:
+  smartcross:
+    container_name: smartcross-production
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    ports:
+      - "5000:5000"
+
+    env_file:
+      - .env
+
+    environment:
+      SMARTCROSS_HTTPS_ONLY: "1"
+
+    restart: unless-stopped

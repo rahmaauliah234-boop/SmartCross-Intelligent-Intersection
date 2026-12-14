@@ -1,4 +1,21 @@
 
+"""
+SmartCross - Intelligent Intersection Management
+Backend REST API & FSM Server
+
+Arsitektur deployment:
+- VPS menjalankan Flask, dashboard, API, dan Fuzzy Sugeno.
+- ESP32 mengirim data sensor melalui /api/readings.
+- Laptop menjalankan webcam USB dan YOLO11n.
+- Laptop mengirim frame dan hasil deteksi ke VPS melalui /api/camera_update.
+- Dashboard admin dan pengamat menerima video dari VPS.
+
+CATATAN:
+Program ini untuk maket, laboratorium, dan simulasi terisolasi.
+Bukan untuk mengendalikan lampu lalu lintas jalan umum.
+"""
+
+import json
 import os
 import csv
 import io
@@ -37,7 +54,9 @@ from smart_computing.traffic_control import (
 
 app = Flask(__name__)
 
-app.secret_key = os.environ.get("SMARTCROSS_SECRET_KEY")
+app.secret_key = os.environ.get(
+    "SMARTCROSS_SECRET_KEY"
+)
 
 if not app.secret_key:
     raise RuntimeError(
@@ -53,7 +72,11 @@ app.config.update(
 
     SESSION_COOKIE_SAMESITE="Lax",
 
-    PERMANENT_SESSION_LIFETIME=3600
+    PERMANENT_SESSION_LIFETIME=3600,
+
+    MAX_CONTENT_LENGTH=(
+        2 * 1024 * 1024 + 64 * 1024
+    )
 )
 
 ADMIN_USERNAME = "admin"
@@ -94,7 +117,6 @@ def role_required(*allowed_roles):
 
             role = session.get("role")
 
-            # Belum login.
             if role is None:
 
                 if (
@@ -109,7 +131,6 @@ def role_required(*allowed_roles):
 
                 return redirect(url_for("login"))
 
-            # Login tetapi tidak mempunyai hak akses.
             if role not in allowed_roles:
 
                 if (
@@ -140,7 +161,7 @@ def role_required(*allowed_roles):
 
 
 # ============================================================
-# 3. AUTENTIKASI KHUSUS ESP32
+# 3. AUTENTIKASI PERANGKAT ESP32 DAN LAPTOP
 # ============================================================
 
 def token_esp32_required(view_function):
@@ -149,7 +170,8 @@ def token_esp32_required(view_function):
     def wrapped_view(*args, **kwargs):
 
         token_dikirim = request.headers.get(
-            "X-SmartCross-Key", ""
+            "X-SmartCross-Key",
+            ""
         )
 
         if not hmac.compare_digest(
@@ -179,11 +201,11 @@ kunci_csv = threading.Lock()
 
 kunci_data = threading.Lock()
 
-MODEL = "yolo11n.pt"
-
 HOST = "0.0.0.0"
 
 PORT = 5000
+
+CAMERA_TIMEOUT = 5.0
 
 FOLDER_FOTO = "foto_smartcross"
 
@@ -191,7 +213,7 @@ os.makedirs(FOLDER_FOTO, exist_ok=True)
 
 
 # ============================================================
-# 5. PENGELOLAAN THREAD DAN KAMERA
+# 5. STATUS DAN PENYIMPANAN FRAME KAMERA
 # ============================================================
 
 kamera_berhenti = threading.Event()
@@ -201,6 +223,21 @@ frame_jpeg = None
 kamera_aktif = False
 
 pesan_error_kamera = ""
+
+camera_last_seen = 0.0
+
+
+def camera_is_online():
+
+    # Jangan gunakan kunci_data di sini.
+    # Fungsi ini juga dipanggil dari dalam blok kunci_data.
+
+    return (
+        camera_last_seen > 0
+        and (
+            time.monotonic() - camera_last_seen
+        ) < CAMERA_TIMEOUT
+    )
 
 
 # ============================================================
@@ -284,13 +321,21 @@ def simpan_riwayat():
 
     with kunci_data:
 
-        sensor_a = data_sistem["sensor"][0]["vehicle_count"]
+        sensor_a = (
+            data_sistem["sensor"][0]["vehicle_count"]
+        )
 
-        sensor_b = data_sistem["sensor"][1]["vehicle_count"]
+        sensor_b = (
+            data_sistem["sensor"][1]["vehicle_count"]
+        )
 
-        kamera_a = data_sistem["kamera"]["lane_a"]["jumlah"]
+        kamera_a = (
+            data_sistem["kamera"]["lane_a"]["jumlah"]
+        )
 
-        kamera_b = data_sistem["kamera"]["lane_b"]["jumlah"]
+        kamera_b = (
+            data_sistem["kamera"]["lane_b"]["jumlah"]
+        )
 
         baris = {
 
@@ -344,470 +389,14 @@ def simpan_riwayat():
 
     except OSError as error:
 
-        print("[CSV] Gagal menyimpan riwayat:", error)
-
-
-# ============================================================
-# 9. PROSES COMPUTER VISION
-# YOLO11n + CENTROID TRACKER
-# ============================================================
-
-def proses_kamera():
-
-    global frame_jpeg
-    global kamera_aktif
-    global pesan_error_kamera
-
-    kamera = None
-
-    try:
-
-        import cv2
-
-        from ultralytics import YOLO
-
-        from vision.smartcross_vision import (
-            CentroidTracker,
-            KELAS_KENDARAAN,
-            INDEX_KAMERA,
-            LEBAR,
-            TINGGI,
-            CONF,
-            UKURAN_YOLO,
-            WARNA_KENDARAAN,
-            WARNA_PERINGATAN,
-            WARNA_TEKS,
-            tentukan_jalur,
-            cek_garis_tengah,
-            cek_lampu_merah,
-            gambar_area,
-            lampu_merah
-        )
-
-        print("[INFO] Memuat model YOLO11n...")
-
-        model = YOLO(MODEL)
-
-        print("[OK] Model YOLO berhasil dimuat.")
-
         print(
-            "[INFO] Membuka webcam USB indeks",
-            INDEX_KAMERA
+            "[CSV] Gagal menyimpan riwayat:",
+            error
         )
-
-        kamera = cv2.VideoCapture(
-            INDEX_KAMERA,
-            cv2.CAP_MSMF
-        )
-
-        if not kamera.isOpened():
-
-            raise RuntimeError(
-                "Webcam USB tidak dapat dibuka."
-            )
-
-        kamera.set(
-            cv2.CAP_PROP_FRAME_WIDTH,
-            LEBAR
-        )
-
-        kamera.set(
-            cv2.CAP_PROP_FRAME_HEIGHT,
-            TINGGI
-        )
-
-        kamera.set(
-            cv2.CAP_PROP_BUFFERSIZE,
-            1
-        )
-
-        print("[OK] Webcam berhasil dibuka.")
-
-        tracker = CentroidTracker(
-            jarak_maks=80,
-            hilang_maks=10
-        )
-
-        waktu_frame_lalu = time.monotonic()
-
-        with kunci_data:
-
-            kamera_aktif = True
-
-            pesan_error_kamera = ""
-
-        while not kamera_berhenti.is_set():
-
-            berhasil, frame = kamera.read()
-
-            if not berhasil or frame is None:
-
-                print(
-                    "[PERINGATAN] Frame webcam gagal dibaca."
-                )
-
-                time.sleep(0.1)
-
-                continue
-
-            frame = cv2.resize(
-                frame,
-                (LEBAR, TINGGI)
-            )
-
-            frame = cv2.flip(frame, 1)
-
-            # ------------------------------------------------
-            # DETEKSI YOLO
-            # ------------------------------------------------
-
-            hasil = model.predict(
-                frame,
-                conf=CONF,
-                imgsz=UKURAN_YOLO,
-                classes=list(KELAS_KENDARAAN.keys()),
-                verbose=False
-            )[0]
-
-            deteksi = []
-
-            if hasil.boxes is not None:
-
-                for box in hasil.boxes:
-
-                    kelas_id = int(
-                        box.cls[0].item()
-                    )
-
-                    if kelas_id not in KELAS_KENDARAAN:
-                        continue
-
-                    x1, y1, x2, y2 = (
-                        box.xyxy[0]
-                        .cpu()
-                        .numpy()
-                        .astype(int)
-                    )
-
-                    titik = (
-                        (x1 + x2) // 2,
-                        y2
-                    )
-
-                    jenis = KELAS_KENDARAAN[
-                        kelas_id
-                    ]
-
-                    kotak = (
-                        x1,
-                        y1,
-                        x2,
-                        y2
-                    )
-
-                    deteksi.append(
-                        (jenis, titik, kotak)
-                    )
-
-            # ------------------------------------------------
-            # STATUS LAMPU DARI ESP32
-            # ------------------------------------------------
-
-            with kunci_data:
-
-                fase_esp32 = (
-                    data_sistem["fase_esp32"]
-                    if traffic.online(time.monotonic())
-                    else None
-                )
-
-            lampu_merah["A"] = fase_esp32 in (
-                "MERAH_KEDUA",
-                "HIJAU_B",
-                "KUNING_B"
-            )
-
-            lampu_merah["B"] = fase_esp32 in (
-                "MERAH_KEDUA",
-                "HIJAU_A",
-                "KUNING_A"
-            )
-
-            # ------------------------------------------------
-            # CENTROID TRACKER
-            # ------------------------------------------------
-
-            kendaraan_aktif = tracker.update(deteksi)
-
-            jumlah_a = 0
-
-            jumlah_b = 0
-
-            peringatan_baru = []
-
-            for tid, jenis, titik, kotak in kendaraan_aktif:
-
-                jalur = tentukan_jalur(titik)
-
-                if jalur == "A":
-                    jumlah_a += 1
-
-                else:
-                    jumlah_b += 1
-
-                # Pemeriksaan garis tengah.
-                if cek_garis_tengah(tracker, tid):
-
-                    peringatan_baru.append({
-
-                        "waktu": datetime.now().strftime(
-                            "%H:%M:%S"
-                        ),
-
-                        "jenis": "Dugaan melintasi garis tengah",
-
-                        "jalur": jalur,
-
-                        "id": tid
-                    })
-
-                # Pemeriksaan garis saat lampu merah.
-                if cek_lampu_merah(
-                    tracker,
-                    tid,
-                    jalur
-                ):
-
-                    peringatan_baru.append({
-
-                        "waktu": datetime.now().strftime(
-                            "%H:%M:%S"
-                        ),
-
-                        "jenis": "Dugaan melintasi garis saat merah",
-
-                        "jalur": jalur,
-
-                        "id": tid
-                    })
-
-                x1, y1, x2, y2 = kotak
-
-                data_tracker = tracker.kendaraan[tid]
-
-                ada_peringatan = (
-                    data_tracker["pelanggaran_tengah"]
-                    or data_tracker["pelanggaran_merah"]
-                )
-
-                warna = (
-                    WARNA_PERINGATAN
-                    if ada_peringatan
-                    else WARNA_KENDARAAN
-                )
-
-                cv2.rectangle(
-                    frame,
-                    (x1, y1),
-                    (x2, y2),
-                    warna,
-                    2
-                )
-
-                cv2.circle(
-                    frame,
-                    titik,
-                    4,
-                    (255, 0, 255),
-                    -1
-                )
-
-                cv2.putText(
-                    frame,
-                    f"ID {tid} {jenis} - {jalur}",
-                    (x1, max(15, y1 - 8)),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.5,
-                    warna,
-                    2
-                )
-
-            # ------------------------------------------------
-            # GAMBAR AREA PEMANTAUAN
-            # ------------------------------------------------
-
-            gambar_area(frame)
-
-            cv2.putText(
-                frame,
-                f"Kendaraan A: {jumlah_a}",
-                (10, 65),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.6,
-                WARNA_TEKS,
-                2
-            )
-
-            cv2.putText(
-                frame,
-                f"Kendaraan B: {jumlah_b}",
-                (LEBAR // 2 + 10, 65),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.6,
-                WARNA_TEKS,
-                2
-            )
-
-            # ------------------------------------------------
-            # STATUS LAMPU SIMULASI
-            # ------------------------------------------------
-
-            for jalur, posisi_x in [
-                ("A", 10),
-                ("B", LEBAR // 2 + 10)
-            ]:
-
-                status = (
-
-                    "TIDAK DIKETAHUI"
-                    if fase_esp32 is None
-
-                    else "MERAH"
-                    if lampu_merah[jalur]
-
-                    else "TIDAK MERAH"
-                )
-
-                cv2.putText(
-                    frame,
-                    f"Lampu {jalur}: {status}",
-                    (posisi_x, 100),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.5,
-                    (
-                        WARNA_PERINGATAN
-                        if lampu_merah[jalur]
-                        else WARNA_TEKS
-                    ),
-                    2
-                )
-
-            # ------------------------------------------------
-            # INFORMASI FPS
-            # ------------------------------------------------
-
-            fps = 1 / max(
-                0.001,
-                time.monotonic() - waktu_frame_lalu
-            )
-
-            cv2.putText(
-                frame,
-                f"FPS: {fps:.1f}",
-                (10, TINGGI - 15),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.5,
-                WARNA_TEKS,
-                1
-            )
-
-            # ------------------------------------------------
-            # SIMPAN DATA KE DASHBOARD
-            # ------------------------------------------------
-
-            persen_a, level_a = hitung_kepadatan(
-                jumlah_a
-            )
-
-            persen_b, level_b = hitung_kepadatan(
-                jumlah_b
-            )
-
-            with kunci_data:
-
-                data_sistem["kamera"]["lane_a"] = {
-
-                    "jumlah": jumlah_a,
-
-                    "di_zona": jumlah_a,
-
-                    "kepadatan_persen": persen_a,
-
-                    "level": level_a
-                }
-
-                data_sistem["kamera"]["lane_b"] = {
-
-                    "jumlah": jumlah_b,
-
-                    "di_zona": jumlah_b,
-
-                    "kepadatan_persen": persen_b,
-
-                    "level": level_b
-                }
-
-                data_sistem["kamera"]["diperbarui"] = (
-                    datetime.now().strftime("%H:%M:%S")
-                )
-
-                for item in peringatan_baru:
-
-                    data_sistem["pelanggaran"].insert(
-                        0,
-                        item
-                    )
-
-                    data_sistem["total_pelanggaran"] += 1
-
-                data_sistem["pelanggaran"] = (
-                    data_sistem["pelanggaran"][:100]
-                )
-
-            # ------------------------------------------------
-            # SIMPAN FRAME WEBCAM
-            # ------------------------------------------------
-
-            berhasil_encode, buffer = cv2.imencode(
-                ".jpg",
-                frame,
-                [
-                    int(cv2.IMWRITE_JPEG_QUALITY),
-                    80
-                ]
-            )
-
-            if berhasil_encode:
-
-                with kunci_data:
-
-                    frame_jpeg = buffer.tobytes()
-
-            waktu_frame_lalu = time.monotonic()
-
-    except Exception as error:
-
-        with kunci_data:
-
-            kamera_aktif = False
-
-            pesan_error_kamera = str(error)
-
-        print("[ERROR CAMERA]", error)
-
-    finally:
-
-        if kamera is not None:
-            kamera.release()
-
-        with kunci_data:
-            kamera_aktif = False
-
-        print("[INFO] Proses webcam dihentikan.")
 
 
 # ============================================================
-# 10. LOGIN
+# 9. LOGIN
 # ============================================================
 
 @app.route("/login", methods=["GET", "POST"])
@@ -890,7 +479,7 @@ def login():
 
 
 # ============================================================
-# 11. LOGOUT
+# 10. LOGOUT
 # ============================================================
 
 @app.route("/logout", methods=["POST"])
@@ -904,7 +493,7 @@ def logout():
 
 
 # ============================================================
-# 12. DASHBOARD ADMIN
+# 11. DASHBOARD ADMIN
 # ============================================================
 
 @app.route("/")
@@ -917,7 +506,7 @@ def index():
 
 
 # ============================================================
-# 13. DASHBOARD PENGAMAT
+# 12. DASHBOARD PENGAMAT
 # ============================================================
 
 @app.route("/pengamat")
@@ -930,7 +519,7 @@ def dashboard_pengamat():
 
 
 # ============================================================
-# 14. API DATA LIVE
+# 13. API DATA LIVE
 # ============================================================
 
 @app.route("/api/live_data")
@@ -985,10 +574,9 @@ def live_data():
 
             "log_riwayat": data_sistem["log_riwayat"],
 
-            "kamera_aktif": kamera_aktif
+            "kamera_aktif": camera_is_online()
         }
 
-    # Pengamat hanya menerima data pemantauan.
     if session.get("role") == "pengamat":
 
         hasil.pop("pelanggaran", None)
@@ -1001,7 +589,7 @@ def live_data():
 
 
 # ============================================================
-# 15. API PENERIMA DATA ESP32
+# 14. API PENERIMA DATA ESP32
 # ============================================================
 
 @app.route(
@@ -1040,6 +628,9 @@ def readings():
 
         now = time.monotonic()
 
+        # Ambil status kamera sebelum masuk blok kunci.
+        kamera_online = camera_is_online()
+
         with kunci_data:
 
             data_sistem["sensor"] = sensor
@@ -1054,13 +645,13 @@ def readings():
 
             yolo_a = (
                 data_sistem["kamera"]["lane_a"]["jumlah"]
-                if kamera_aktif
+                if kamera_online
                 else 0
             )
 
             yolo_b = (
                 data_sistem["kamera"]["lane_b"]["jumlah"]
-                if kamera_aktif
+                if kamera_online
                 else 0
             )
 
@@ -1145,7 +736,248 @@ def readings():
 
 
 # ============================================================
-# 16. ALIRAN VIDEO WEBCAM
+# 15. API PENERIMA FRAME DAN DATA KAMERA DARI LAPTOP
+# ============================================================
+
+@app.route(
+    "/api/camera_update",
+    methods=["POST"]
+)
+@token_esp32_required
+def camera_update():
+
+    global frame_jpeg
+    global kamera_aktif
+    global pesan_error_kamera
+    global camera_last_seen
+
+    try:
+
+        file_frame = request.files.get("frame")
+
+        if file_frame is None:
+
+            return jsonify({
+
+                "status": "error",
+
+                "pesan": "Frame kamera tidak ditemukan."
+
+            }), 400
+
+        gambar = file_frame.read()
+
+        if (
+            not gambar
+            or len(gambar) > 2 * 1024 * 1024
+            or not gambar.startswith(b"\xff\xd8")
+            or not gambar.endswith(b"\xff\xd9")
+        ):
+
+            return jsonify({
+
+                "status": "error",
+
+                "pesan": "Format atau ukuran JPEG tidak valid."
+
+            }), 400
+
+        metadata_text = request.form.get(
+            "metadata",
+            "{}"
+        )
+
+        metadata = json.loads(metadata_text)
+
+        if not isinstance(metadata, dict):
+
+            return jsonify({
+
+                "status": "error",
+
+                "pesan": "Metadata tidak valid."
+
+            }), 400
+
+        jumlah_a = int(
+            metadata.get("jumlah_a", 0)
+        )
+
+        jumlah_b = int(
+            metadata.get("jumlah_b", 0)
+        )
+
+        if not (
+            0 <= jumlah_a <= 500
+            and 0 <= jumlah_b <= 500
+        ):
+
+            return jsonify({
+
+                "status": "error",
+
+                "pesan": "Jumlah kendaraan tidak valid."
+
+            }), 400
+
+        persen_a, level_a = hitung_kepadatan(
+            jumlah_a
+        )
+
+        persen_b, level_b = hitung_kepadatan(
+            jumlah_b
+        )
+
+        peringatan = metadata.get(
+            "peringatan",
+            []
+        )
+
+        if not isinstance(peringatan, list):
+            peringatan = []
+
+        with kunci_data:
+
+            frame_jpeg = gambar
+
+            camera_last_seen = time.monotonic()
+
+            kamera_aktif = True
+
+            pesan_error_kamera = ""
+
+            data_sistem["kamera"]["lane_a"] = {
+
+                "jumlah": jumlah_a,
+
+                "di_zona": jumlah_a,
+
+                "kepadatan_persen": persen_a,
+
+                "level": level_a
+            }
+
+            data_sistem["kamera"]["lane_b"] = {
+
+                "jumlah": jumlah_b,
+
+                "di_zona": jumlah_b,
+
+                "kepadatan_persen": persen_b,
+
+                "level": level_b
+            }
+
+            data_sistem["kamera"]["diperbarui"] = (
+                datetime.now().strftime("%H:%M:%S")
+            )
+
+            for item in peringatan[:20]:
+
+                if not isinstance(item, dict):
+                    continue
+
+                jalur = item.get("jalur")
+
+                if jalur not in ("A", "B"):
+                    continue
+
+                data_sistem["pelanggaran"].insert(
+                    0,
+                    {
+
+                        "waktu": datetime.now().strftime(
+                            "%H:%M:%S"
+                        ),
+
+                        "jenis": str(
+                            item.get(
+                                "jenis",
+                                "Peringatan kamera"
+                            )
+                        )[:100],
+
+                        "jalur": jalur,
+
+                        "id": str(
+                            item.get("id", "")
+                        )[:30]
+                    }
+                )
+
+                data_sistem["total_pelanggaran"] += 1
+
+            data_sistem["pelanggaran"] = (
+                data_sistem["pelanggaran"][:100]
+            )
+
+        return jsonify({
+
+            "status": "success",
+
+            "pesan": "Data kamera berhasil diterima."
+
+        })
+
+    except (ValueError, TypeError, json.JSONDecodeError) as error:
+
+        return jsonify({
+
+            "status": "error",
+
+            "pesan": str(error)
+
+        }), 400
+
+    except Exception as error:
+
+        print(
+            "[ERROR CAMERA API]",
+            error
+        )
+
+        return jsonify({
+
+            "status": "error",
+
+            "pesan": "Kesalahan internal."
+
+        }), 500
+
+
+# ============================================================
+# 16. API STATUS FASE UNTUK LAPTOP VISION AGENT
+# ============================================================
+
+@app.route("/api/camera_control")
+@token_esp32_required
+def camera_control():
+
+    now = time.monotonic()
+
+    with kunci_data:
+
+        esp32_online = traffic.online(now)
+
+        fase = (
+            data_sistem["fase"]
+            if esp32_online
+            else None
+        )
+
+    return jsonify({
+
+        "status": "success",
+
+        "esp32_online": esp32_online,
+
+        "fase": fase
+
+    })
+
+
+# ============================================================
+# 17. ALIRAN VIDEO WEBCAM
 # ============================================================
 
 def aliran_video():
@@ -1189,7 +1021,7 @@ def video_feed():
 
 
 # ============================================================
-# 17. API RIWAYAT CSV
+# 18. API RIWAYAT CSV
 # KHUSUS ADMIN
 # ============================================================
 
@@ -1257,26 +1089,34 @@ def history():
 
 
 # ============================================================
-# 18. API STATUS KAMERA
+# 19. API STATUS KAMERA
 # ============================================================
 
 @app.route("/api/camera_status")
 @role_required("admin", "pengamat")
 def camera_status():
 
+    online = camera_is_online()
+
     with kunci_data:
 
-        return jsonify({
+        error_kamera = pesan_error_kamera
 
-            "aktif": kamera_aktif,
+    return jsonify({
 
-            "pesan_error": pesan_error_kamera
+        "aktif": online,
 
-        })
+        "pesan_error": (
+            error_kamera
+            if not online
+            else ""
+        )
+
+    })
 
 
 # ============================================================
-# 19. MENJALANKAN SMARTCROSS
+# 20. MENJALANKAN SMARTCROSS
 # ============================================================
 
 if __name__ == "__main__":
@@ -1289,25 +1129,21 @@ if __name__ == "__main__":
 
     print("=" * 55)
 
-    kamera_berhenti.clear()
-
-    thread_kamera = threading.Thread(
-
-        target=proses_kamera,
-
-        daemon=True
-
-    )
-
-    thread_kamera.start()
+    # VPS TIDAK membuka webcam USB.
+    # Webcam dan YOLO dijalankan dari laptop melalui vision_agent.py.
 
     print("[INFO] Server Flask disiapkan.")
+
+    print("[INFO] Kamera menunggu koneksi dari laptop.")
 
     print("[INFO] Login: http://localhost:5000/login")
 
     print("[INFO] Dashboard Admin: http://localhost:5000")
 
-    print("[INFO] Dashboard Pengamat: http://localhost:5000/pengamat")
+    print(
+        "[INFO] Dashboard Pengamat: "
+        "http://localhost:5000/pengamat"
+    )
 
     print("[INFO] Mode: DEMONSTRASI TERISOLASI")
 
@@ -1317,30 +1153,16 @@ if __name__ == "__main__":
 
     print("=" * 55)
 
-    try:
+    app.run(
 
-        app.run(
+        host=HOST,
 
-            host=HOST,
+        port=PORT,
 
-            port=PORT,
+        debug=False,
 
-            debug=False,
+        threaded=True,
 
-            threaded=True,
+        use_reloader=False
 
-            use_reloader=False
-
-        )
-
-    except KeyboardInterrupt:
-
-        print("\n[INFO] SmartCross dihentikan.")
-
-    finally:
-
-        kamera_berhenti.set()
-
-        thread_kamera.join(timeout=3)
-
-        print("[INFO] Semua proses selesai.")
+    )
